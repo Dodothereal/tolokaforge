@@ -28,11 +28,14 @@ import traceback
 import tty
 from collections import deque
 from collections.abc import Callable, Iterable
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
+
+if TYPE_CHECKING:
+    from tolokaforge.session import SessionRegistry
 
 from rich.console import Group, RenderableType
 from rich.layout import Layout
@@ -715,6 +718,27 @@ class _KeyboardListener:
                 self._original_termios = None
             self._enabled = False
 
+    @contextmanager
+    def suspend(self) -> Iterable[None]:
+        """Pause the listener for an interactive prompt, then restart it.
+
+        Halts the input thread and restores termios to cooked (line) mode
+        so a plain :func:`input` call can read a full line, then re-enters
+        cbreak and spawns a new listener thread when the ``with`` block
+        exits. A no-op when the listener was never started (non-TTY /
+        Windows / env-disabled).
+        """
+        if not self._enabled:
+            yield
+            return
+        self.__exit__()
+        # ``__exit__`` set ``_stop_event`` — reset before a fresh start.
+        self._stop_event.clear()
+        try:
+            yield
+        finally:
+            self.__enter__()
+
     def _run(self) -> None:
         while not self._stop_event.is_set():
             try:
@@ -746,6 +770,8 @@ class _KeyboardListener:
             self._display._toggle_auto_follow()
         elif key == "l":
             self._display._toggle_log_pane()
+        elif key == "i":
+            self._display._enter_interactive_mode(self)
 
 
 class _NoopDisplayCtx:
@@ -796,6 +822,13 @@ class LiveRunDisplay:
         # instead of its summary. Toggled by ``l`` via :meth:`_toggle_log_pane`;
         # orthogonal to :attr:`_auto_follow`.
         self._show_logs_pane: bool = False
+        # Open-Agent-Loop session registry, populated by
+        # :meth:`bind_session_registry` after the orchestrator is built.
+        # ``None`` means OAL is disabled for this run; the ``i`` key is a
+        # no-op with a warning. Non-``None`` and ``registry.get(trial_id)``
+        # returns a live :class:`InProcessTrialSession` unlocks interactive
+        # mode from the focused-trial log view.
+        self._session_registry: SessionRegistry | None = None
         # POSIX keyboard listener; set in :meth:`__enter__` when the guards
         # pass. ``None`` when stdin is not a TTY / on Windows / when the
         # escape-hatch env var is set.
@@ -885,6 +918,17 @@ class LiveRunDisplay:
         """
         with self._lock:
             return tuple(self._log_buffer)
+
+    def bind_session_registry(self, registry: SessionRegistry | None) -> None:
+        """Attach (or clear) the Open-Agent-Loop session registry.
+
+        Called by the CLI after :class:`Orchestrator` is constructed so
+        the ``i`` key can gate interactive mode on whether the focused
+        trial has a live session. ``None`` (or a registry that returns
+        ``None`` for the focused trial) keeps the key inert.
+        """
+        with self._lock:
+            self._session_registry = registry
 
     def __enter__(self) -> LiveRunDisplay:
         probe_path = os.environ.get(_STDERR_PROBE_ENV_VAR)
@@ -1273,6 +1317,58 @@ class LiveRunDisplay:
         with self._lock:
             self._show_logs_pane = not self._show_logs_pane
             self._refresh_live_locked()
+
+    def _enter_interactive_mode(self, listener: _KeyboardListener) -> None:
+        """Attach to the focused trial's Open-Agent-Loop session for interactive
+        control.
+
+        Only fires when the log pane is open, a :class:`SessionRegistry` was
+        bound via :meth:`bind_session_registry`, and the focused trial has a
+        live in-process session. Any missing precondition emits a warning
+        that surfaces via the log tail (log pane is open) or the wrapped
+        stream (pane closed) — the panel itself is not disturbed.
+
+        When all preconditions hold: suspends the Rich Live, pauses the
+        keyboard listener, hands the session and a fresh admin participant
+        handle to :func:`tolokaforge.dx.interactive_session.run_repl`,
+        then restarts the panel when the REPL returns.
+        """
+        with self._lock:
+            if not self._show_logs_pane:
+                _LOGGER.warning("press 'l' to open the log view before 'i'")
+                return
+            registry = self._session_registry
+            trial_id = self._focused_trial_id
+            if registry is None or trial_id is None:
+                _LOGGER.warning("no interactive session for this trial")
+                return
+            session = registry.get(trial_id)
+            if session is None:
+                _LOGGER.warning("no live session yet for %s", trial_id)
+                return
+            live = self._live
+
+        # Runs outside the lock — the REPL blocks on stdin.
+        from tolokaforge.dx.interactive_session import run_repl
+        from tolokaforge.session.protocols import ParticipantRole
+
+        if live is not None:
+            live.stop()
+        try:
+            with listener.suspend():
+                handle = session.attach(
+                    participant_id=f"terminal-dx:{trial_id}",
+                    role=ParticipantRole.ADMIN,
+                )
+                try:
+                    run_repl(session=session, handle=handle, trial_id=trial_id)
+                finally:
+                    session.detach(handle)
+        finally:
+            if live is not None:
+                live.start()
+                with self._lock:
+                    self._refresh_live_locked()
 
     def _focus_at_offset_locked(self, delta: int) -> None:
         """Move focus by ``delta`` positions in :meth:`_visible_cards` order.

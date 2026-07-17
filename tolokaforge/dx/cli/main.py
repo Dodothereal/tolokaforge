@@ -819,6 +819,15 @@ def run(
                 ),
             )
 
+            # Open-Agent-Loop wiring: when the run config enables OAL,
+            # ``orchestrator.sessions`` is a live registry; publish it to
+            # the display so the focused-pane ``i`` key can attach a
+            # human participant to the focused trial. Non-OAL runs (and
+            # test stubs without the property) pass ``None`` — the key
+            # stays inert.
+            if isinstance(display, LiveRunDisplay):
+                display.bind_session_registry(getattr(orchestrator, "sessions", None))
+
             # NB: no `console.print` calls between LiveRunDisplay.__enter__ and
             # __exit__. Every out-of-band write to the shared console while
             # Rich Live is active destabilises its cursor math and causes

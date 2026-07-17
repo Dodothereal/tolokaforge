@@ -372,6 +372,51 @@ orchestrator.run()  # blocks; loop observer + intervention handler wire in
 `get_or_create` is idempotent and threadsafe. Pre-creating is optional — a
 later attach just misses events that fired before it.
 
+### Attach from the enhanced terminal
+
+For runs launched through `tolokaforge run` under `--display=rich`, the
+Rich Live panel doubles as an on-ramp into the intervener: no companion
+driver script needed.
+
+Prerequisites:
+
+- The run config sets `open_agent_loop: { enabled: true }` (see §6).
+- `tolokaforge run --display=rich` is chosen — the CLI auto-selects this
+  when `stderr.isatty()` is True (see `docs/CLI.md` § Precedence).
+
+Attach flow:
+
+1. Press `Tab` (or use `j` / `k` / `H` / `L`) to focus the trial you want
+   to steer.
+2. Press `l` to open the per-trial log tail in the Focused pane.
+3. Press `i` to enter interactive mode. The Live panel stops, the
+   keyboard listener suspends, and the terminal drops into a line-based
+   prompt attached to that trial's live session as
+   `terminal-dx:<trial_id>` with `ParticipantRole.ADMIN`. If the run has
+   no OAL manager, or the focused trial hasn't reached its first turn
+   yet, `i` no-ops and emits a `WARNING`-level log record that surfaces
+   in the log tail.
+
+Command grammar inside interactive mode (matches
+`intervener.controllers.keyboard.KeyboardController`):
+
+- **Enter** — submit `Resume` (step / let the agent keep running).
+- **free text** — submit `InjectMessage` with the text as `content`.
+- `/pause` — submit `Pause`.
+- `/resume` — submit `Resume`.
+- `/kill <reason>` — submit `Kill` with the reason (falls back to
+  `user-requested kill` when the reason is empty).
+- `/help` — re-emit the grammar.
+- `/quit` (or `Ctrl-D`) — leave the REPL. The Live panel restarts and
+  the trial keeps running.
+
+While the REPL is open a daemon thread drains
+`session.events().iter_events(handle)` and writes each event's summary
+to stdout so the operator sees the loop's progress between commands.
+Every `SessionLoopObserver` publish also emits an `INFO`-level record
+tagged with the trial id, so the same events land in the panel's log
+tail once the operator returns to the Live view.
+
 ---
 
 ## 9. Deferred work

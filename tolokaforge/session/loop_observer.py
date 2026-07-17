@@ -13,6 +13,7 @@ puts (see :class:`InProcessTrialSession.publish`).
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from typing import Any
 
@@ -35,6 +36,7 @@ from tolokaforge.session.in_process import InProcessTrialSession
 
 __all__ = ["SessionLoopObserver"]
 
+_LOGGER = logging.getLogger("tolokaforge.session.oal")
 _PREVIEW_LEN = 240
 
 
@@ -64,6 +66,7 @@ class SessionLoopObserver:
                 turn_index=turn_index,
             )
         )
+        _LOGGER.info("[oal] turn_started turn=%d", turn_index)
 
     def on_assistant_message(self, content: str, has_reasoning: bool) -> None:
         self._session.publish(
@@ -75,6 +78,7 @@ class SessionLoopObserver:
                 has_reasoning=has_reasoning,
             )
         )
+        _LOGGER.info("[oal] assistant_message preview=%r", _preview(content))
 
     def on_tool_call(self, call_id: str, tool_name: str, arguments: dict[str, Any]) -> None:
         self._session.publish(
@@ -87,6 +91,7 @@ class SessionLoopObserver:
                 arguments_preview=_preview(_stringify_arguments(arguments)),
             )
         )
+        _LOGGER.info("[oal] tool_call tool=%s call_id=%s", tool_name, call_id)
 
     def on_tool_result(
         self, call_id: str, tool_name: str, duration_ms: int, output: str, success: bool
@@ -107,6 +112,12 @@ class SessionLoopObserver:
                 truncated_preview=_preview(output),
             )
         )
+        _LOGGER.info(
+            "[oal] tool_result tool=%s call_id=%s duration_ms=%d",
+            tool_name,
+            call_id,
+            duration_ms,
+        )
 
     def on_terminal(
         self, status: _CoreTrialStatus, termination_reason: TerminationReason | None
@@ -119,6 +130,11 @@ class SessionLoopObserver:
                 status=_translate_status(status),
                 termination_reason=_translate_reason(termination_reason),
             )
+        )
+        _LOGGER.info(
+            "[oal] terminal_reached status=%s reason=%s",
+            status.value,
+            termination_reason.value if termination_reason is not None else None,
         )
 
 
