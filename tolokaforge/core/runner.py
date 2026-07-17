@@ -8,7 +8,9 @@ from tolokaforge.core.llm import GenerationResult, LLMClient, UserSimulator
 from tolokaforge.core.logging import StructuredLogger, init_trial_logger
 from tolokaforge.core.logging_context import trial_id_scope
 from tolokaforge.core.loop import (
+    InterventionHandler,
     LoopConfig,
+    LoopObserver,
     MetricsSink,
     TerminationDecision,
     ToolCallingLoop,
@@ -53,6 +55,8 @@ class TrialRunner:
         request_limiter: GlobalRateLimiter | None = None,
         verbose: bool = False,
         strict: bool = False,
+        loop_observer: LoopObserver | None = None,
+        intervention_handler: InterventionHandler | None = None,
         events: RunDisplayEvents = _NULL_EVENTS,
     ):
         self.task_id = task_id
@@ -69,6 +73,8 @@ class TrialRunner:
         self.request_limiter = request_limiter
         self.verbose = verbose
         self.strict = strict
+        self.loop_observer = loop_observer
+        self.intervention_handler = intervention_handler
         self._events = events
 
         self.messages: list[Message] = []
@@ -195,12 +201,6 @@ class TrialRunner:
             status = TrialStatus.COMPLETED  # Optimistic default
             termination_reason: TerminationReason | None = None
 
-            # Per-trial × role observations threaded into the agent's LLM client
-            # (via the loop) and into the user-simulator's ``reply`` call sites so
-            # the RunDisplayEvents trio (started / finished / retry_scheduled)
-            # fires with the correct ``trial_id`` + ``role``. The ``LLMClient`` is
-            # shared across concurrent trials — the identity must ride the call,
-            # not the client.
             self._user_observation = LLMCallObservation(
                 events=self._events, trial_id=trial_id, role="user"
             )
@@ -208,28 +208,35 @@ class TrialRunner:
             try:
                 self._seed_first_user_message(initial_user_message)
 
-                outcome = ToolCallingLoop(
-                    llm_client=self.agent_client,
-                    tool_executor=self.tool_executor,
-                    tool_schemas=self.tool_schemas,
-                    config=LoopConfig(
+                loop_kwargs: dict[str, Any] = {
+                    "llm_client": self.agent_client,
+                    "tool_executor": self.tool_executor,
+                    "tool_schemas": self.tool_schemas,
+                    "config": LoopConfig(
                         max_turns=self.max_turns,
                         episode_timeout_s=self.episode_timeout_s,
                     ),
-                    metrics=_AgentMetricsSink(
+                    "metrics": _AgentMetricsSink(
                         self.metrics,
                         events=self._events,
                         trial_id=trial_id,
                     ),
-                    should_terminate=self._agent_termination,
-                    user_turn=self._agent_user_turn,
-                    request_limiter=self.request_limiter,
-                    normalize_tool_arguments=self._normalize_tool_arguments,
-                    logger=self.logger,
-                    call_observation=LLMCallObservation(
+                    "should_terminate": self._agent_termination,
+                    "user_turn": self._agent_user_turn,
+                    "request_limiter": self.request_limiter,
+                    "normalize_tool_arguments": self._normalize_tool_arguments,
+                    "logger": self.logger,
+                    "call_observation": LLMCallObservation(
                         events=self._events, trial_id=trial_id, role="agent"
                     ),
-                ).run(system_prompt, self.messages, self.start_time)
+                }
+                if self.loop_observer is not None:
+                    loop_kwargs["observer"] = self.loop_observer
+                if self.intervention_handler is not None:
+                    loop_kwargs["intervention_handler"] = self.intervention_handler
+                outcome = ToolCallingLoop(**loop_kwargs).run(
+                    system_prompt, self.messages, self.start_time
+                )
 
                 status = outcome.status
                 termination_reason = outcome.termination_reason

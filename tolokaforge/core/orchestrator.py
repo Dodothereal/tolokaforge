@@ -74,6 +74,7 @@ from tolokaforge.core.trial import (
 )
 from tolokaforge.core.trial_executor import TrialExecutor
 from tolokaforge.runner.models import AdapterType, TaskDescription
+from tolokaforge.session import OpenAgentLoopManager, SessionRegistry
 
 # Tools that need Playwright + Chromium baked into the runner image. The
 # orchestrator scans the task list before starting the docker stack and
@@ -301,6 +302,16 @@ class OrchestratorDeps:
     events: RunDisplayEvents = field(default_factory=_NullRunDisplayEvents)
     budget: CompositeBudget | None = None
     agent_client_factory: Callable[[ModelConfig], LLMClient] | None = None
+    oal_manager: OpenAgentLoopManager | None = None
+    """Optional Open Agent Loop coordinator supplied by the caller.
+
+    ``None`` means "auto-construct from config" — the orchestrator's
+    backward-compat fallback calls :meth:`OpenAgentLoopManager.from_config`
+    if ``config.open_agent_loop.enabled`` is true, so a plain YAML flag
+    still activates the gate without any Python wiring changes. Set
+    explicitly by callers (CLI, scripts) that want to inject a bespoke
+    manager or share one across runs.
+    """
 
 
 class Orchestrator:
@@ -376,6 +387,17 @@ class Orchestrator:
         # read at the ``trial_started`` emission site so the panel can
         # render a global ``[N/M]`` prefix.
         self._total_index_by_key: dict[tuple[str, int], int] = {}
+
+        # Open Agent Loop coordinator — owns the SessionRegistry, the
+        # per-trial observer / intervention providers, and the trace-write
+        # hook. ``None`` in sealed mode. Caller-supplied via
+        # ``OrchestratorDeps.oal_manager`` (preferred); backward-compat
+        # fallback auto-constructs one when ``config.open_agent_loop.enabled``
+        # is true, so flipping the YAML flag alone still activates the gate.
+        # Exposed as :attr:`sessions` for external participant lookup.
+        self._oal_manager: OpenAgentLoopManager | None = (
+            resolved_deps.oal_manager or OpenAgentLoopManager.from_config(config)
+        )
 
         # Initialize logger
         log_level = logging.DEBUG if verbose else logging.INFO
@@ -586,6 +608,14 @@ class Orchestrator:
             trial_grader=trial_grader,
             output_dir=output_dir,
             request_limiter=request_limiter,
+            observer_provider=(
+                self._oal_manager.observer_provider() if self._oal_manager is not None else None
+            ),
+            intervention_handler_provider=(
+                self._oal_manager.intervention_handler_provider()
+                if self._oal_manager is not None
+                else None
+            ),
             events=self._events,
         )
         if self._conductor_factory is not None:
@@ -596,6 +626,38 @@ class Orchestrator:
         # field on the context surfaces as a loud unexpected-kwarg
         # error here instead of a silent omission.
         return InProcessConductor(**vars(ctx))
+
+    @property
+    def sessions(self) -> SessionRegistry | None:
+        """Live-session registry for this run when open mode is on, else
+        ``None``. Convenience shim that delegates to
+        :attr:`OpenAgentLoopManager.sessions` — kept on the orchestrator so
+        external callers don't have to know whether OAL wiring is manager-
+        supplied or auto-constructed from config.
+        """
+        if self._oal_manager is None:
+            return None
+        return self._oal_manager.sessions
+
+    def _write_open_agent_loop_trace(self, output_dir: Path, task_id: str, trial_idx: int) -> None:
+        """Delegate to the OAL manager's trace writer.
+
+        No-op when open mode is off. Manager owns the actual write; the
+        orchestrator's contribution is the ``try/except`` around it — trace
+        writes must never mask the actual trial result the operator cares
+        about, so failures are logged and swallowed.
+        """
+        if self._oal_manager is None:
+            return
+        try:
+            self._oal_manager.write_trace(output_dir, task_id, trial_idx)
+        except Exception as write_err:  # noqa: BLE001 — trace write must not mask trial result
+            self.logger.warning(
+                "Failed to write open_agent_loop trace; continuing",
+                task_id=task_id,
+                trial_index=trial_idx,
+                error=str(write_err),
+            )
 
     def _build_trial_spec(
         self,
@@ -1667,6 +1729,13 @@ class Orchestrator:
                         total_cost_usd += trial_cost
                         if budget is not None:
                             budget.record_generation_cost(trial_cost)
+
+                        # Persist the open_agent_loop trace on every attempt
+                        # completion — no-op when open mode is off or the trial
+                        # never entered the run body. On retry the file is
+                        # overwritten with the accumulated session history
+                        # across attempts (session is keyed by trial_id).
+                        self._write_open_agent_loop_trace(output_dir, task_id, trial_idx)
 
                         # Retry transient infra failures based on queue retry policy.
                         if self._is_retryable_trajectory(trajectory):
