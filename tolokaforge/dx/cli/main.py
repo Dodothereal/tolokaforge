@@ -825,8 +825,13 @@ def run(
             # human participant to the focused trial. Non-OAL runs (and
             # test stubs without the property) pass ``None`` — the key
             # stays inert.
+            oal_registry = getattr(orchestrator, "sessions", None)
             if isinstance(display, LiveRunDisplay):
-                display.bind_session_registry(getattr(orchestrator, "sessions", None))
+                display.bind_session_registry(oal_registry)
+            if oal_registry is not None:
+                logging.getLogger("tolokaforge.dx").info(
+                    "Open-Agent-Loop mode active — Tab → l → i on a focused trial to intervene",
+                )
 
             # NB: no `console.print` calls between LiveRunDisplay.__enter__ and
             # __exit__. Every out-of-band write to the shared console while

@@ -178,6 +178,8 @@ Pressing `l` swaps the Focused pane body between its structured summary and a st
 
 Pressing `i` from an open log view attaches an admin participant to the focused trial's live `InProcessTrialSession` and drops into a line-based prompt: bare Enter → `Resume`, free text → `InjectMessage`, `/pause` / `/resume` / `/kill <reason>` submit the corresponding intervention, `/help` re-emits the grammar, `/quit` (or Ctrl-D) returns to the panel with the trial still running. The Rich Live is stopped for the REPL's lifetime and restarted on exit; the keyboard listener drops out of cbreak so plain line input works. When Open-Agent-Loop is off for the run — or the focused trial hasn't created its session yet — `i` no-ops with a `WARNING`-level log record surfaced through the log tail. See `docs/OPEN_AGENT_LOOP.md` for the intervention taxonomy and role priority.
 
+When the run's config has `open_agent_loop.enabled: true`, the bottom bar prepends `[OAL · i intervene]` (auto-follow mode) or extends the manual-nav hint to `[j/k nav · f follow · l logs · i intervene]`, and an `INFO` log record at run start names the full key sequence so the mode is visible whether the operator is watching the bar or the log tail.
+
 The listener short-circuits and leaves the panel in auto-follow-only mode when `sys.stdin.isatty()` is False (piped stdin, CI), when `sys.platform == "win32"` (different terminal-input model), or when `TOLOKAFORGE_INTERACTIVE_PANEL=0` is set (explicit escape hatch for terminal-compat issues or operators who prefer the pre-listener behaviour). Termios settings are captured on `LiveRunDisplay.__enter__` and restored under a `try / finally` on `__exit__`, so an in-run exception still leaves the terminal usable.
 
 ### Precedence

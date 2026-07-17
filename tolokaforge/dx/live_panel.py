@@ -1728,18 +1728,25 @@ class LiveRunDisplay:
                 cost_style=cost_style,
             )
             manual_nav_active = not self._auto_follow and self._total_trials > 0
+            oal_active = self._session_registry is not None
         line = _format_bottom_bar(stats)
         # ``Text.from_markup`` interprets ``[warn]…[/warn]`` / ``[error]…[/error]``
         # against the shared theme. The "default" path stays on ``Text(...)``
-        # so the pre-B3 goldens (unset-budget baseline) remain byte-identical.
-        if not manual_nav_active:
+        # so the pre-B3 goldens (unset-budget baseline) remain byte-identical
+        # when neither the manual-nav hint nor the OAL badge is present.
+        prefix = ""
+        if manual_nav_active:
+            nav_hint = "j/k nav · f follow · l logs"
+            if oal_active:
+                nav_hint += " · i intervene"
+            prefix = f"[{nav_hint}] "
+        elif oal_active:
+            prefix = "[OAL · i intervene] "
+        if not prefix:
             if cost_style == "default":
                 return Text(line)
             return Text.from_markup(line)
-        # Manual-nav hint prepends literal ``[j/k nav · f follow · l logs]`` —
-        # the bracketed prefix must be escape()'d so Rich does not consume it
-        # as an unknown style tag.
-        return Text.from_markup(_escape_markup("[j/k nav · f follow · l logs] ") + line)
+        return Text.from_markup(_escape_markup(prefix) + line)
 
 
 __all__ = [
